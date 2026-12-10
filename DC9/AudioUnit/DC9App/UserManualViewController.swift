@@ -1,0 +1,20 @@
+//
+//  UserManualViewController.swift
+//  DC9
+//
+//  Created by Andrew John Best on 10/21/15.
+//
+//
+
+import WebKit
+
+class UserManualViewController: UIViewController, UIWebViewDelegate {
+    @IBOutlet weak var webView: WKWebView!
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let url = URL(fileURLWithPath: Bundle.main.path(forResource: "DC9UserManual", ofType: "pdf")!)
+        let request = URLRequest(url: url)
+        webView.load(request)
+    }
+}
