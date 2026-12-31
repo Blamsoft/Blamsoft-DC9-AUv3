@@ -88,8 +88,10 @@ IOS_DISTRIBUTION_CERT_ID = "3YV6Y99BS6"
 
 
 def bundle_resource_id(identifier):
+    # filter[identifier] also matches longer ids such as <id>.AppExtension,
+    # so ask for several and pick the exact identifier below.
     status, raw = request(
-        "GET", "/v1/bundleIds?filter[identifier]=%s&limit=1" % identifier
+        "GET", "/v1/bundleIds?filter[identifier]=%s&limit=50" % identifier
     )
     if status == 403:
         return 403, None
@@ -97,10 +99,11 @@ def bundle_resource_id(identifier):
         sys.stderr.write("bundle id lookup failed for %s: HTTP %s\n" % (identifier, status))
         return status, None
     items = json.loads(raw.decode()).get("data") or []
-    if not items:
-        sys.stderr.write("bundle id %s was not found\n" % identifier)
-        return 404, None
-    return 200, items[0]["id"]
+    for item in items:
+        if (item.get("attributes") or {}).get("identifier") == identifier:
+            return 200, item["id"]
+    sys.stderr.write("bundle id %s was not found\n" % identifier)
+    return 404, None
 
 
 def profile_body(name, bundle_id, cert_id):
@@ -167,34 +170,98 @@ def distribution_cert_ready(cert_id):
     return True
 
 
-def refresh_ios_profiles(out_dir):
-    """Replace the DC-9 App Store profiles so they include 3YV6Y99BS6.
+def find_profiles_named(name):
+    """Return profiles whose name is exactly name, with bundle id and certificates."""
+    status, raw = request(
+        "GET",
+        "/v1/profiles?filter[name]=%s&limit=10&include=bundleId,certificates"
+        % urllib.parse.quote(name),
+    )
+    if status != 200:
+        return status, None
+    doc = json.loads(raw.decode())
+    included = {item["id"]: item for item in doc.get("included") or []}
+    found = []
+    for item in doc.get("data") or []:
+        if (item.get("attributes") or {}).get("name") != name:
+            continue
+        rel = item.get("relationships") or {}
+        bundle = (rel.get("bundleId") or {}).get("data") or {}
+        bundle_ident = (
+            (included.get(bundle.get("id")) or {}).get("attributes") or {}
+        ).get("identifier")
+        certs = [
+            c["id"] for c in (rel.get("certificates") or {}).get("data") or []
+        ]
+        found.append((item, bundle_ident, certs))
+    return 200, found
 
-    Does not create or revoke certificates.
+
+def profile_is_usable(item, bundle_ident, certs, identifier, cert_id):
+    attrs = item.get("attributes") or {}
+    return (
+        attrs.get("profileState") == "ACTIVE"
+        and attrs.get("profileType") == "IOS_APP_STORE"
+        and bundle_ident == identifier
+        and cert_id in certs
+    )
+
+
+def refresh_ios_profiles(out_dir):
+    """Provide the DC-9 App Store profiles for 3YV6Y99BS6.
+
+    Reuses an existing active profile of the expected name when it is for the
+    right bundle id and certificate. Never deletes a profile, and never creates
+    or revokes certificates. If the expected name is taken by a profile that
+    does not match, creates a profile under the alternate name instead.
     """
     cert_id = IOS_DISTRIBUTION_CERT_ID
     if not distribution_cert_ready(cert_id):
         return 1
     specs = [
-        ("com.blamsoft.DC9", "DC9 App Store", "app.mobileprovision"),
+        ("com.blamsoft.DC9", "DC9 App Store", "DC9 App Store CI", "app.mobileprovision"),
         (
             "com.blamsoft.DC9.AppExtension",
             "DC9 Extension App Store",
+            "DC9 Extension App Store CI",
             "extension.mobileprovision",
         ),
     ]
     os.makedirs(out_dir, exist_ok=True)
-    for identifier, name, filename in specs:
-        deleted = delete_profile_named(name)
-        if deleted != 0:
-            return deleted
+    chosen = {}
+    for identifier, name, alternate, filename in specs:
+        usable = None
+        taken = False
+        for candidate in (name, alternate):
+            status, found = find_profiles_named(candidate)
+            if status == 403:
+                sys.stderr.write("profile lookup forbidden: HTTP 403\n")
+                return 3
+            if status != 200:
+                sys.stderr.write("profile lookup failed for %s: HTTP %s\n" % (candidate, status))
+                return 1
+            for item, bundle_ident, certs in found:
+                if candidate == name:
+                    taken = True
+                if usable is None and profile_is_usable(item, bundle_ident, certs, identifier, cert_id):
+                    usable = (candidate, item)
+            if usable is not None:
+                break
+        if usable is not None:
+            candidate, item = usable
+            content = item["attributes"]["profileContent"]
+            open(os.path.join(out_dir, filename), "wb").write(base64.b64decode(content))
+            chosen[identifier] = candidate
+            sys.stderr.write("reusing App Store profile %s for %s\n" % (candidate, identifier))
+            continue
+        create_name = alternate if taken else name
         status, bid = bundle_resource_id(identifier)
         if status == 403:
             sys.stderr.write("profile create forbidden: HTTP 403\n")
             return 3
         if bid is None:
             return 1
-        status, raw = request("POST", "/v1/profiles", profile_body(name, bid, cert_id))
+        status, raw = request("POST", "/v1/profiles", profile_body(create_name, bid, cert_id))
         if status == 403:
             sys.stderr.write("profile create forbidden: HTTP 403\n")
             return 3
@@ -203,7 +270,11 @@ def refresh_ios_profiles(out_dir):
             return 1
         content = json.loads(raw.decode())["data"]["attributes"]["profileContent"]
         open(os.path.join(out_dir, filename), "wb").write(base64.b64decode(content))
-        sys.stderr.write("created App Store profile for %s using %s\n" % (identifier, cert_id))
+        chosen[identifier] = create_name
+        sys.stderr.write("created App Store profile %s for %s using %s\n" % (create_name, identifier, cert_id))
+    with open(os.path.join(out_dir, "profile_names.env"), "w") as fh:
+        fh.write("APP_PROFILE_NAME='%s'\n" % chosen["com.blamsoft.DC9"])
+        fh.write("EXTENSION_PROFILE_NAME='%s'\n" % chosen["com.blamsoft.DC9.AppExtension"])
     return 0
 
 

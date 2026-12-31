@@ -46,6 +46,31 @@ fi
 
 python3 "$ROOT/scripts/asc_api.py" refresh-ios-profiles "$WORK/signing"
 
+# Profile names actually used (an expected name may be taken by a profile for
+# another bundle id; the helper then uses an alternate name). Point the
+# project's manual signing settings at those names for this build only.
+APP_PROFILE_NAME="DC9 App Store"
+EXTENSION_PROFILE_NAME="DC9 Extension App Store"
+if [ -f "$WORK/signing/profile_names.env" ]; then
+    . "$WORK/signing/profile_names.env"
+fi
+PBX="$ROOT/DC9/AudioUnit/DC9.xcodeproj/project.pbxproj"
+PBX_BACKUP="$WORK/project.pbxproj.orig"
+cp "$PBX" "$PBX_BACKUP"
+restore_pbx() { cp "$PBX_BACKUP" "$PBX"; }
+trap restore_pbx EXIT
+python3 - "$PBX" "$APP_PROFILE_NAME" "$EXTENSION_PROFILE_NAME" <<'PY'
+import sys
+path, app_name, ext_name = sys.argv[1:4]
+s = open(path).read()
+s = s.replace('PROVISIONING_PROFILE_SPECIFIER = "DC9 Extension App Store";',
+              'PROVISIONING_PROFILE_SPECIFIER = "' + ext_name + '";')
+s = s.replace('PROVISIONING_PROFILE_SPECIFIER = "DC9 App Store";',
+              'PROVISIONING_PROFILE_SPECIFIER = "' + app_name + '";')
+open(path, "w").write(s)
+PY
+echo "signing with profiles: $APP_PROFILE_NAME / $EXTENSION_PROFILE_NAME"
+
 KC="$WORK/build.keychain"
 KCPASS="$(openssl rand -hex 16)"
 security create-keychain -p "$KCPASS" "$KC"
@@ -112,9 +137,9 @@ cat >"$WORK/ExportOptions.plist" <<EOF
   <key>provisioningProfiles</key>
   <dict>
     <key>com.blamsoft.DC9</key>
-    <string>DC9 App Store</string>
+    <string>${APP_PROFILE_NAME}</string>
     <key>com.blamsoft.DC9.AppExtension</key>
-    <string>DC9 Extension App Store</string>
+    <string>${EXTENSION_PROFILE_NAME}</string>
   </dict>
 </dict>
 </plist>
