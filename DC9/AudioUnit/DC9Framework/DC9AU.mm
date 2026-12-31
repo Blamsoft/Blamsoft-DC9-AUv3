@@ -135,17 +135,82 @@
 	};
 
 	self.maximumFramesToRender = 512;
+	_kernel.maximumFramesToRender = self.maximumFramesToRender;
 	
 	return self;
 }
 
-#pragma mark - AUAudioUnit Overrides
+// Parameter-tree restore reads values through implementorValueProvider, which
+// returns the kernel. On a fresh load the kernel still has the factory
+// defaults, so writing those values back erases the document the host just
+// restored. Snapshots below are the kernel goals captured at save time, and
+// restore writes them with setValue: instead of reading param.value.
 
-- (void)setFullState:(NSDictionary<NSString *,id> *)fullState {
-    [super setFullState:fullState];
+static NSString * const kDC9ParametersKey = @"dc9.parameters";
+
+- (NSDictionary<NSString *, NSNumber *> *)dc9_parameterSnapshot {
+    NSMutableDictionary<NSString *, NSNumber *> *snapshot = [NSMutableDictionary dictionary];
+    for (AUParameter *param in _parameterTree.allParameters) {
+        snapshot[param.identifier] = @(_kernel.getParameter(param.address));
+    }
+    return snapshot;
+}
+
+- (void)dc9_applySnapshot:(NSDictionary *)snapshot {
+    for (AUParameter *param in _parameterTree.allParameters) {
+        id value = snapshot[param.identifier];
+        if ([value isKindOfClass:[NSNumber class]]) {
+            param.value = [(NSNumber *)value floatValue];
+        }
+    }
+}
+
+- (void)dc9_syncKernelFromStoredValues {
+    AUImplementorValueProvider provider = _parameterTree.implementorValueProvider;
+    _parameterTree.implementorValueProvider = nil;
     for (AUParameter *param in _parameterTree.allParameters) {
         [param setValue:param.value];
     }
+    _parameterTree.implementorValueProvider = provider;
+}
+
+- (NSMutableDictionary<NSString *, id> *)dc9_annotatedState:(NSDictionary<NSString *, id> *)state {
+    NSMutableDictionary<NSString *, id> *annotated = state ? [state mutableCopy] : [NSMutableDictionary dictionary];
+    annotated[kDC9ParametersKey] = [self dc9_parameterSnapshot];
+    return annotated;
+}
+
+- (void)dc9_restoreState:(NSDictionary<NSString *, id> *)fullState document:(BOOL)document {
+    if (document) {
+        [super setFullStateForDocument:fullState];
+    } else {
+        [super setFullState:fullState];
+    }
+    id snapshot = fullState[kDC9ParametersKey];
+    if ([snapshot isKindOfClass:[NSDictionary class]]) {
+        [self dc9_applySnapshot:snapshot];
+    } else {
+        // Documents saved by 1.2.0 have only the parameter-tree archive.
+        [self dc9_syncKernelFromStoredValues];
+    }
+}
+
+#pragma mark - AUAudioUnit Overrides
+
+- (NSDictionary<NSString *,id> *)fullState {
+    return [self dc9_annotatedState:[super fullState]];
+}
+
+- (NSDictionary<NSString *,id> *)fullStateForDocument {
+    return [self dc9_annotatedState:[super fullStateForDocument]];
+}
+
+- (void)setFullState:(NSDictionary<NSString *,id> *)fullState {
+    [self dc9_restoreState:fullState document:NO];
+}
+
+- (void)setFullStateForDocument:(NSDictionary<NSString *,id> *)fullStateForDocument {
+    [self dc9_restoreState:fullStateForDocument document:YES];
 }
 
 - (AUAudioUnitBusArray *)inputBusses {
@@ -173,6 +238,7 @@
 	
 	_inputBus.allocateRenderResources(self.maximumFramesToRender);
 	
+	_kernel.maximumFramesToRender = self.maximumFramesToRender;
 	_kernel.init(self.outputBus.format.channelCount, self.outputBus.format.sampleRate);
 	_kernel.reset();
 	
@@ -225,6 +291,10 @@
 			 const AURenderEvent        *realtimeEventListHead,
 			 AURenderPullInputBlock      pullInputBlock) {
 		AudioUnitRenderActionFlags pullFlags = 0;
+
+		if (frameCount > state->maximumFramesToRender) {
+			return kAudioUnitErr_TooManyFramesToProcess;
+		}
 
 		AUAudioUnitStatus err = input->pullInput(&pullFlags, timestamp, frameCount, 0, pullInputBlock);
 		

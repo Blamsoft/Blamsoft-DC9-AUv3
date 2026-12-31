@@ -141,6 +141,11 @@ inline double output_buffer_t::tick(int system_sample_rate, double input) {
 	return y;
 }
 
+void output_buffer_t::reset(void) {
+	x_prev = x_prev_prev = 0.0;
+	y_prev = y_prev_prev = 0.0;
+}
+
 tone_filter_t::tone_filter_t(void) :
 	x_prev(0), x_prev_prev(0), x_prev_prev_prev(0), y_prev(0), y_prev_prev(0), y_prev_prev_prev(0), tone(0.0), level(0.5), system_sample_rate_prev(0) {
 }
@@ -259,11 +264,19 @@ inline double tone_filter_t::tick(int system_sample_rate, double input) {
     return y;
 }
 
+void tone_filter_t::reset(void) {
+	x_prev = x_prev_prev = x_prev_prev_prev = 0.0;
+	y_prev = y_prev_prev = y_prev_prev_prev = 0.0;
+	system_sample_rate_prev = 0;
+}
+
 clipping_amp_ode_t::clipping_amp_ode_t(void) : 
 	v(0), v_prev(0.0), v_prev_prev(0.0), drive(1.0), system_sample_rate_prev(0) {
 	Vt = 45.3e-3;
 	Is = 2.52e-9;
 	C2 = 51e-12;
+	R2 = 0.0;
+	max = 0.0;
 }
 
 inline double clipping_amp_ode_t::tick(int system_sample_rate, double input) {
@@ -318,6 +331,13 @@ inline double clipping_amp_ode_t::tick(int system_sample_rate, double input) {
 	return v_cur;
 }
 
+void clipping_amp_ode_t::reset(void) {
+	v = 0.0;
+	v_prev = 0.0;
+	v_prev_prev = 0.0;
+	system_sample_rate_prev = 0;
+}
+
 clipping_amp_current_filter_t::clipping_amp_current_filter_t(void) : 
 	x_prev(0), y_prev(0) {
 	double C3 = 0.047e-6;
@@ -342,6 +362,11 @@ inline double clipping_amp_current_filter_t::tick(int system_sample_rate, double
 	return y;
 }
 
+void clipping_amp_current_filter_t::reset(void) {
+	x_prev = 0.0;
+	y_prev = 0.0;
+}
+
 clipping_amp_input_filter_t::clipping_amp_input_filter_t(void) : 
 	x_prev(0), y_prev(0) {
 	double C1 = 1e-6;
@@ -364,6 +389,11 @@ inline double clipping_amp_input_filter_t::tick(int system_sample_rate, double i
 	x_prev = x;
 	y_prev = y;
 	return y;
+}
+
+void clipping_amp_input_filter_t::reset(void) {
+	x_prev = 0.0;
+	y_prev = 0.0;
 }
 
 input_buffer_t::input_buffer_t(void) : 
@@ -391,6 +421,11 @@ inline double input_buffer_t::tick(int system_sample_rate, double input) {
 	return y;
 }
 
+void input_buffer_t::reset(void) {
+	x_prev = 0.0;
+	y_prev = 0.0;
+}
+
 simulation_t::simulation_t(void) {
 	input_gain = new gain_t(1.5);
 	input_buffer = new input_buffer_t;
@@ -403,6 +438,16 @@ simulation_t::simulation_t(void) {
 	dry_gain = new gain_t(1.0);
 	dry_delay = new circular_buffer_t();
 	mixer = new mixer_t;
+}
+
+void simulation_t::reset(void) {
+	input_buffer->reset();
+	clipping_amp_input_filter->reset();
+	clipping_amp_current_filter->reset();
+	clipping_amp_ode->reset();
+	tone_filter->reset();
+	output_buffer->reset();
+	dry_delay->clear();
 }
 
 simulation_t::~simulation_t() {

@@ -40,7 +40,22 @@ dsp_t::~dsp_t() {
 }
 
 void dsp_t::reset(void) {
-
+	channel_l_active = false;
+	channel_r_active = false;
+	d_up_l = 0.0;
+	d_dn_l = 0.0;
+	d_up_r = 0.0;
+	d_dn_r = 0.0;
+	in_samples_l->clear();
+	in_samples_r->clear();
+	up_samples_l->clear();
+	up_samples_r->clear();
+	dist_samples_l->clear();
+	dist_samples_r->clear();
+	out_samples_l->clear();
+	out_samples_r->clear();
+	simulation_l->reset();
+	simulation_r->reset();
 }
 
 void dsp_t::init(dsp_t const *const prev) {
