@@ -145,6 +145,13 @@ public:
         level_with_cv = newData->level_with_cv;
         mix_with_cv = newData->mix_with_cv;
     }
+    void snapSmoothing(void) {
+        counter = 0;
+        tone_with_cv_filtered = tone_with_cv;
+        drive_with_cv_filtered = drive_with_cv;
+        mix_with_cv_filtered = mix_with_cv;
+        level_with_cv_filtered = level_with_cv;
+    }
     // tick
     void tick(int divider) {
         if (counter == 0) {

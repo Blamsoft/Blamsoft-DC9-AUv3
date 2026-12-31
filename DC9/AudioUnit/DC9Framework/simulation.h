@@ -25,6 +25,7 @@ private:
 	double y_prev, y_prev_prev;
 public:
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	output_buffer_t(void);
 };
 
@@ -37,6 +38,7 @@ public:
 	double tone;
 	double level;
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	tone_filter_t(void);
 };
 
@@ -54,6 +56,7 @@ private:
 public:
 	double drive;
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	clipping_amp_ode_t(void);
 };
 
@@ -64,6 +67,7 @@ private:
 	double y_prev;
 public:
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	clipping_amp_current_filter_t(void);
 };
 
@@ -74,6 +78,7 @@ private:
 	double y_prev;
 public:
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	clipping_amp_input_filter_t(void);
 };
 
@@ -84,6 +89,7 @@ private:
 	double y_prev;
 public:
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	input_buffer_t(void);
 };
 
@@ -106,6 +112,7 @@ public:
 	void set_level(double level);
 	void set_mix(double mix);
 	double tick(int system_sample_rate, double input);
+	void reset(void);
 	simulation_t(void);
 	~simulation_t();
 };

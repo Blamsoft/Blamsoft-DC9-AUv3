@@ -45,6 +45,18 @@ static inline double squared(double x) {
     return x * x;
 }
 
+static inline float finiteParameter(float value, float low, float high) {
+	// std::min/std::max keep a NaN. A parameter event of NaN or Inf must stay
+	// inside the published range.
+	if (!(value >= low)) {
+		return low;
+	}
+	if (value > high) {
+		return high;
+	}
+	return value;
+}
+
 /*
 	FilterDSPKernel
 	Performs our filter signal processing.
@@ -96,27 +108,45 @@ public:
 	
 	void init(int channelCount, double inSampleRate) {
 		sampleRate = float(inSampleRate);
+		if (!(sampleRate >= 1.0f)) {
+			sampleRate = 44100.0f;
+		}
 		nyquist = 0.5 * sampleRate;
 		inverseNyquist = 1.0 / nyquist;
+		channelCount_ = channelCount;
 	}
 	
 	void reset() {
+        // Keep the host sample rate and the current parameter goals.
+        // Clear delay, filter, and resampler memory so a reset cannot leak
+        // the previous render.
+        toneRamper.set(toneRamper.goal());
+        driveRamper.set(driveRamper.goal());
+        levelRamper.set(levelRamper.goal());
+        mixRamper.set(mixRamper.goal());
+        properties->system_sample_rate = (int)sampleRate;
+        properties->tone_with_cv = double(toneRamper.goal()) / 11.0;
+        properties->drive_with_cv = double(driveRamper.goal()) / 11.0;
+        properties->level_with_cv = double(levelRamper.goal()) / 11.0;
+        properties->mix_with_cv = double(mixRamper.goal()) / 100.0;
+        properties->snapSmoothing();
         state->reset();
+        exceededMaximumFrames = false;
 	}
 	
 	void setParameter(AUParameterAddress address, AUValue value) {
         switch (address) {
             case DC9ParamTone:
-                toneRamper.set(clamp(value, 0.0f, 11.0f));
+                toneRamper.set(finiteParameter(value, 0.0f, 11.0f));
                 break;
             case DC9ParamDrive:
-                driveRamper.set(clamp(value, 0.0f, 11.0f));
+                driveRamper.set(finiteParameter(value, 0.0f, 11.0f));
                 break;
             case DC9ParamLevel:
-                levelRamper.set(clamp(value, 0.0f, 11.0f));
+                levelRamper.set(finiteParameter(value, 0.0f, 11.0f));
                 break;
             case DC9ParamMix:
-                mixRamper.set(clamp(value, 0.0f, 100.0f));
+                mixRamper.set(finiteParameter(value, 0.0f, 100.0f));
                 break;
         }
 	}
@@ -140,16 +170,16 @@ public:
 	void startRamp(AUParameterAddress address, AUValue value, AUAudioFrameCount duration) override {
         switch (address) {
             case DC9ParamTone:
-                toneRamper.startRamp(clamp(value, 0.0f, 11.0f), duration);
+                toneRamper.startRamp(finiteParameter(value, 0.0f, 11.0f), duration);
                 break;
             case DC9ParamDrive:
-                driveRamper.startRamp(clamp(value, 0.0f, 11.0f), duration);
+                driveRamper.startRamp(finiteParameter(value, 0.0f, 11.0f), duration);
                 break;
             case DC9ParamLevel:
-                levelRamper.startRamp(clamp(value, 0.0f, 11.0f), duration);
+                levelRamper.startRamp(finiteParameter(value, 0.0f, 11.0f), duration);
                 break;
             case DC9ParamMix:
-                mixRamper.startRamp(clamp(value, 0.0f, 100.0f), duration);
+                mixRamper.startRamp(finiteParameter(value, 0.0f, 100.0f), duration);
                 break;
 		}
 	}
@@ -160,6 +190,23 @@ public:
 	}
 	
 	void process(AUAudioFrameCount frameCount, AUAudioFrameCount bufferOffset) override {
+        if (inBufferListPtr == nullptr || outBufferListPtr == nullptr ||
+            inBufferListPtr->mNumberBuffers < 1 || outBufferListPtr->mNumberBuffers < 1 ||
+            inBufferListPtr->mBuffers[0].mData == nullptr || outBufferListPtr->mBuffers[0].mData == nullptr ||
+            frameCount > maximumFramesToRender) {
+            exceededMaximumFrames = true;
+            return;
+        }
+        exceededMaximumFrames = false;
+
+        float *inL = (float *)inBufferListPtr->mBuffers[0].mData + bufferOffset;
+        bool stereoIn = inBufferListPtr->mNumberBuffers > 1 && inBufferListPtr->mBuffers[1].mData != nullptr;
+        float *inR = stereoIn ? (float *)inBufferListPtr->mBuffers[1].mData + bufferOffset : inL;
+        float *outL = (float *)outBufferListPtr->mBuffers[0].mData + bufferOffset;
+        bool stereoOut = outBufferListPtr->mNumberBuffers > 1 && outBufferListPtr->mBuffers[1].mData != nullptr;
+        float rightOut[1];
+        float *outR = stereoOut ? (float *)outBufferListPtr->mBuffers[1].mData + bufferOffset : rightOut;
+
         // For each sample
         for (int frameIndex = 0; frameIndex < frameCount; ++frameIndex) {
             double tone = double(toneRamper.getStep())/11;
@@ -168,9 +215,9 @@ public:
             double mix = double(mixRamper.getStep())/100;
             
             properties->audio_in_l_connected = true;
-            properties->audio_in_r_connected = true;
+            properties->audio_in_r_connected = stereoIn;
             properties->audio_out_l_connected = true;
-            properties->audio_out_r_connected = true;
+            properties->audio_out_r_connected = stereoOut;
             properties->system_sample_rate = sampleRate;
             properties->onoffbypass = 1;
             properties->quality = 1;
@@ -180,12 +227,12 @@ public:
             properties->mix_with_cv = mix;
             
             TJBox_AudioSample *input_buffers[2];
-            input_buffers[0] = (float*)inBufferListPtr->mBuffers[0].mData  + bufferOffset + frameIndex;
-            input_buffers[1] = (float*)inBufferListPtr->mBuffers[1].mData  + bufferOffset + frameIndex;
+            input_buffers[0] = inL + frameIndex;
+            input_buffers[1] = inR + frameIndex;
             
             TJBox_AudioSample *output_buffers[2];
-            output_buffers[0] = (float*)outBufferListPtr->mBuffers[0].mData  + bufferOffset + frameIndex;
-            output_buffers[1] = (float*)outBufferListPtr->mBuffers[1].mData  + bufferOffset + frameIndex;
+            output_buffers[0] = outL + frameIndex;
+            output_buffers[1] = stereoOut ? outR + frameIndex : rightOut;
             
             state->process(input_buffers, output_buffers, 1);
         }
@@ -204,8 +251,17 @@ private:
 	
 	AudioBufferList* inBufferListPtr = nullptr;
 	AudioBufferList* outBufferListPtr = nullptr;
+	bool exceededMaximumFrames = false;
+	int channelCount_ = 2;
 
 public:
+	AUAudioFrameCount maximumFramesToRender = 512;
+
+#ifdef KERNEL_TEST
+	float testSampleRate() const { return sampleRate; }
+	bool testExceeded() const { return exceededMaximumFrames; }
+#endif
+
 
 	// Parameters.
     ParameterRamper toneRamper = 0.0;
